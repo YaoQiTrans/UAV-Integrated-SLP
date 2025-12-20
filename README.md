@@ -34,6 +34,7 @@ The codebase is organized to mirror the methodology and experimental sections of
 │   ├── 01_constraint_reduction_performance/
 │   ├── 02_greedy_algorithm_performance/
 │   └── 03_managerial_insights/
+│   └── 04_appendix/
 └── output/                    # Logs, preprocessed data, and results
 ```
 
@@ -71,7 +72,7 @@ The following scripts reproduce the specific tables and figures presented in Sec
 
 ### 1\. Algorithm Performance (Sec 6.2)
 
-**Ablation Study (Table 4 & Fig 6)**
+**Ablation Study (Table 4 & Fig 5)**
 Evaluate the efficiency of the Hierarchical Constraint Reduction Algorithm (HCRA).
 
 ```bash
@@ -79,7 +80,7 @@ Evaluate the efficiency of the Hierarchical Constraint Reduction Algorithm (HCRA
 python experiments/01_constraint_reduction_performance/run_ablation.py
 ```
 
-**Scalability Stress Test (Fig 7)**
+**Scalability Stress Test (Fig 6)**
 Compare the Exact Solver (w/ HCRA) vs. Heuristic (IFE-RG) on synthetic grids and dense path sets.
 
 ```bash
@@ -93,21 +94,21 @@ python experiments/02_greedy_algorithm_performance/run_density_scalability.py   
 
 ### 2\. Case Studies & Managerial Insights (Sec 6.3)
 
-**Synergy Analysis (Fig 9)**
+**Synergy Analysis (Fig 7 & Fig 8)**
 Analyze the economic advantage of Air-Ground collaboration (AGSLM) vs. single-mode systems (GSLM/ASLM) under varying cost ratios.
 
 ```bash
 python experiments/03_managerial_insights/run_synergy_analysis.py
 ```
 
-**Value of Dynamic Deployment (Fig 10)**
+**Value of Dynamic Deployment (Fig 9)**
 Quantify the cost savings of dynamic UAV dispatching (D-AGSLM) compared to static deployment.
 
 ```bash
 python experiments/03_managerial_insights/run_dynamic_value.py
 ```
 
-**Budgetary Planning (Fig 11)**
+**Budgetary Planning (Fig 10)**
 Generate the Pareto frontier for observability under budget constraints (BD-AGSLM).
 
 ```bash
