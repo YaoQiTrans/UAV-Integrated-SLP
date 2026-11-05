@@ -34,6 +34,9 @@ the corresponding scripts.
 
 ## Data preparation
 
+The pNEUMA dataset is available from the
+[official pNEUMA website](https://open-traffic.epfl.ch/).
+
 The compact pNEUMA network is included as `data/pneuma_node.csv` and
 `data/pneuma_link.csv`. The prepared per-vehicle trajectory CSVs belong in:
 
