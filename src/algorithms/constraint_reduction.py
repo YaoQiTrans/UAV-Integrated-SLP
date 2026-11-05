@@ -1,147 +1,192 @@
-# src/algorithms/constraint_reduction.py
 import itertools
-from tqdm import tqdm
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
 import numpy as np
 import scipy.sparse as sp
-import gc
+from tqdm import tqdm
+
+
+ConstraintSet = frozenset[Tuple[str, int]]
+Signature = Tuple[int, ...]
+
 
 class ConstraintReducer:
     """
-    1. Geometric Sieve. (Proposition 2)
-    2. Logical Sieve.
-    """
-    def __init__(self, inc_matrix, L_j, candidate_nodes, path_link_sets=None):
-        self.inc_matrix = inc_matrix
-        self.L_j = L_j
-        self.candidate_nodes = candidate_nodes
-        self.num_paths = inc_matrix.shape[0]
-        self.num_links = inc_matrix.shape[1]
-        
-        if path_link_sets:
-            self.path_link_sets = path_link_sets
-        else:
-            self.path_link_sets = [set(inc_matrix.getrow(r).indices) for r in range(self.num_paths)]
-        self._build_auxiliary_matrices()
+    Hierarchical Constraint Reduction Algorithm (HCRA).
 
-    def _build_auxiliary_matrices(self):
-        rows, cols, data = [], [], []
-        for u_idx, uid in enumerate(self.candidate_nodes):
-            covered_links = self.L_j.get(uid, [])
-            for l_idx in covered_links:
-                if 0 <= l_idx < self.num_links:
-                    rows.append(u_idx)
-                    cols.append(l_idx)
+    Inputs
+    ------
+    inc_matrix:
+        Path-link incidence matrix with shape (num_paths, num_links).
+    candidate_nodes:
+        Ordered UAV candidate IDs. Their order defines UAV variable indices.
+    uav_signatures:
+        Mapping {hover_id: [S_jp for p in paths]}, where each S_jp is the
+        ordered local link signature of path p inside UAV j's FOV.
+    path_link_sets:
+        Optional cached path-link sets used for ground-side symmetric difference.
+    """
+
+    def __init__(
+        self,
+        inc_matrix: sp.csr_matrix,
+        candidate_nodes: Sequence[int],
+        uav_signatures: Dict[int, Sequence[Signature]],
+        path_link_sets: Optional[Sequence[set[int]]] = None,
+    ) -> None:
+        self.inc_matrix = inc_matrix.tocsr()
+        self.candidate_nodes = list(candidate_nodes)
+        self.num_paths, self.num_links = self.inc_matrix.shape
+
+        if path_link_sets is None:
+            self.path_link_sets = [
+                set(self.inc_matrix.getrow(path_idx).indices)
+                for path_idx in range(self.num_paths)
+            ]
+        else:
+            self.path_link_sets = [set(path_links) for path_links in path_link_sets]
+
+        self.uav_signatures = {
+            hover_id: [tuple(signature) for signature in uav_signatures.get(hover_id, [])]
+            for hover_id in self.candidate_nodes
+        }
+        self._validate_inputs()
+        self._build_path_uav_matrix()
+
+    def _validate_inputs(self) -> None:
+        if len(self.path_link_sets) != self.num_paths:
+            raise ValueError("path_link_sets length must equal the number of paths.")
+
+        for hover_id in self.candidate_nodes:
+            signatures = self.uav_signatures.get(hover_id, [])
+            if len(signatures) != self.num_paths:
+                raise ValueError(
+                    f"uav_signatures[{hover_id}] has {len(signatures)} entries, "
+                    f"expected {self.num_paths}."
+                )
+
+    def _build_path_uav_matrix(self) -> None:
+        rows: List[int] = []
+        cols: List[int] = []
+        data: List[int] = []
+
+        for hover_idx, hover_id in enumerate(self.candidate_nodes):
+            for path_idx, signature in enumerate(self.uav_signatures[hover_id]):
+                if signature:
+                    rows.append(path_idx)
+                    cols.append(hover_idx)
                     data.append(1)
-        
-        uav_link_matrix = sp.csr_matrix(
-            (data, (rows, cols)), 
-            shape=(len(self.candidate_nodes), self.num_links), 
-            dtype=int
+
+        self.path_uav_matrix = sp.csr_matrix(
+            (data, (rows, cols)),
+            shape=(self.num_paths, len(self.candidate_nodes)),
+            dtype=np.int8,
         )
 
-        self.path_uav_matrix = self.inc_matrix @ uav_link_matrix.T
-        self.path_uav_matrix.data = np.ones_like(self.path_uav_matrix.data)
-
-
-    def run(self, logical_reduction=False, batch_size=50000):
+    def run(self, logical_reduction: bool = False, batch_size: int = 50000) -> List[ConstraintSet]:
+        """Run geometric sieve, unique row generation, and optional logical sieve."""
         print(f"[Constraint Reduction] Starting... (Logical={logical_reduction}, Batch={batch_size})")
-        
-        # 1. Geometric Sieve
-        rows, cols = self._geometric_sieve()
-        total_pairs = len(rows)
 
-        # 2. Constraint Generation
-        final_constraints_set = set()
-        uav_fov_sets, path_uav_indices = self._prepare_batch_data()
-        if total_pairs > 0:
-            num_batches = (total_pairs + batch_size - 1) // batch_size
-            for b in tqdm(range(num_batches), desc="   - Processing Batches"):
-                start_idx = b * batch_size
-                end_idx = min((b + 1) * batch_size, total_pairs)
-                
-                batch_rows = rows[start_idx:end_idx]
-                batch_cols = cols[start_idx:end_idx]
-                
-                batch_constrs = self._generate_distinguishing_sets_batch(
-                    batch_rows, batch_cols, uav_fov_sets, path_uav_indices
-                )
-                
-                if batch_constrs:
-                    final_constraints_set.update(batch_constrs)
-                
-                del batch_constrs, batch_rows, batch_cols
-                gc.collect()
-
-        final_constraints_list = list(final_constraints_set)
-        
-        # 3. Logical Sieve
+        geo_rows, geo_cols = self._geometric_sieve()
+        constraints = self.generate_constraints_from_pairs(
+            zip(geo_rows.tolist(), geo_cols.tolist()),
+            batch_size=batch_size,
+            deduplicate=True,
+        )
         if logical_reduction:
-            final_constraints_list = self._logical_sieve(final_constraints_list)
-        return final_constraints_list
+            constraints = self._logical_sieve(constraints)
+        return constraints
 
-    def _generate_distinguishing_sets(self, pairs):
-        pairs_list = list(pairs)
-        if not pairs_list:
-            return []
-        rows = [p[0] for p in pairs_list]
-        cols = [p[1] for p in pairs_list]
-        uav_fov_sets, path_uav_indices = self._prepare_batch_data()
-        return self._generate_distinguishing_sets_batch(rows, cols, uav_fov_sets, path_uav_indices)
+    def iter_all_pairs(self) -> Iterable[Tuple[int, int]]:
+        return itertools.combinations(range(self.num_paths), 2)
 
-    def _geometric_sieve(self):
-        # Ground interactions only
+    def generate_constraints_from_pairs(
+        self,
+        pair_iterable: Iterable[Tuple[int, int]],
+        batch_size: int = 50000,
+        deduplicate: bool = False,
+    ) -> List[ConstraintSet]:
+        path_uav_indices = self._prepare_batch_data()
+        unique_constraints: set[ConstraintSet] = set()
+        all_constraints: List[ConstraintSet] = []
+        batch_rows: List[int] = []
+        batch_cols: List[int] = []
+
+        def flush_batch() -> None:
+            if not batch_rows:
+                return
+            batch_constraints = self._generate_distinguishing_sets_batch(
+                batch_rows,
+                batch_cols,
+                path_uav_indices,
+            )
+            if deduplicate:
+                unique_constraints.update(batch_constraints)
+            else:
+                all_constraints.extend(batch_constraints)
+            batch_rows.clear()
+            batch_cols.clear()
+
+        for path_a, path_b in pair_iterable:
+            batch_rows.append(path_a)
+            batch_cols.append(path_b)
+            if len(batch_rows) >= batch_size:
+                flush_batch()
+
+        flush_batch()
+        return list(unique_constraints) if deduplicate else all_constraints
+
+    def _geometric_sieve(self) -> Tuple[np.ndarray, np.ndarray]:
         interactions = self.inc_matrix @ self.inc_matrix.T
         return sp.triu(interactions, k=1).nonzero()
 
-    def _prepare_batch_data(self):
-        uav_fov_sets = {uid: set(links) for uid, links in self.L_j.items()}
-        path_uav_indices = [
-            self.path_uav_matrix.indices[self.path_uav_matrix.indptr[i]:self.path_uav_matrix.indptr[i+1]] 
-            for i in range(self.num_paths)
+    def _prepare_batch_data(self) -> List[np.ndarray]:
+        return [
+            self.path_uav_matrix.indices[
+                self.path_uav_matrix.indptr[path_idx] : self.path_uav_matrix.indptr[path_idx + 1]
+            ]
+            for path_idx in range(self.num_paths)
         ]
-        return uav_fov_sets, path_uav_indices
 
-    def _generate_distinguishing_sets_batch(self, rows, cols, uav_fov_sets, path_uav_indices):
-        constraint_sets = []
-        for r1, r2 in zip(rows, cols):
-            dist_set = set()
-            
-            # 1. Ground Logic (Links)
-            diff_links = self.path_link_sets[r1].symmetric_difference(self.path_link_sets[r2])
-            for idx in diff_links:
-                dist_set.add(('l', idx))
-            
-            # 2. Aerial Logic (UAVs)
-            uavs_r1 = path_uav_indices[r1]
-            uavs_r2 = path_uav_indices[r2]
-            
-            if len(uavs_r1) > 0 or len(uavs_r2) > 0:
-                relevant_uav_indices = np.union1d(uavs_r1, uavs_r2)
-                for u_idx in relevant_uav_indices:
-                    uav_id = self.candidate_nodes[u_idx]
-                    fov = uav_fov_sets.get(uav_id)
-                    if not fov: continue
-                    sp1 = self.path_link_sets[r1].intersection(fov)
-                    sp2 = self.path_link_sets[r2].intersection(fov)
-                    if sp1 != sp2:
-                        dist_set.add(('u', u_idx))
-            if dist_set:
-                constraint_sets.append(frozenset(dist_set))
+    def _generate_distinguishing_sets_batch(
+        self,
+        rows: Sequence[int],
+        cols: Sequence[int],
+        path_uav_indices: Sequence[np.ndarray],
+    ) -> List[ConstraintSet]:
+        constraint_sets: List[ConstraintSet] = []
+
+        for path_a, path_b in zip(rows, cols):
+            distinguishing_actions = set()
+
+            diff_links = self.path_link_sets[path_a].symmetric_difference(self.path_link_sets[path_b])
+            for link_idx in diff_links:
+                distinguishing_actions.add(("l", link_idx))
+
+            uavs_a = path_uav_indices[path_a]
+            uavs_b = path_uav_indices[path_b]
+            if len(uavs_a) > 0 or len(uavs_b) > 0:
+                relevant_uav_indices = np.union1d(uavs_a, uavs_b)
+                for hover_idx in relevant_uav_indices:
+                    hover_id = self.candidate_nodes[int(hover_idx)]
+                    signature_a = self.uav_signatures[hover_id][path_a]
+                    signature_b = self.uav_signatures[hover_id][path_b]
+                    if signature_a != signature_b:
+                        distinguishing_actions.add(("u", int(hover_idx)))
+
+            if distinguishing_actions:
+                constraint_sets.append(frozenset(distinguishing_actions))
+
         return constraint_sets
 
-    def _logical_sieve(self, unique_constraints):
-        if not unique_constraints: return []
-        sorted_sets = sorted(unique_constraints, key=len)
-        kept_sets = []
-        for current_set in tqdm(sorted_sets, desc="   - Logical Reduction"):
-            is_redundant = False
-            for kept_set in kept_sets:
-                if kept_set.issubset(current_set):
-                    is_redundant = True
-                    break
-            if not is_redundant:
-                kept_sets.append(current_set)
-        return kept_sets
+    def _logical_sieve(self, constraints: Sequence[ConstraintSet]) -> List[ConstraintSet]:
+        if not constraints:
+            return []
 
-    def _logical_sieve_strict(self, unique_constraints):
-        return self._logical_sieve(unique_constraints)
+        sorted_sets = sorted(constraints, key=len)
+        kept_sets: List[ConstraintSet] = []
+        for current_set in tqdm(sorted_sets, desc="   - Logical Reduction"):
+            if any(kept_set.issubset(current_set) for kept_set in kept_sets):
+                continue
+            kept_sets.append(current_set)
+        return kept_sets

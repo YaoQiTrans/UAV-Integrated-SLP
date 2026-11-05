@@ -1,5 +1,36 @@
-
+# Python cache and local environments
 __pycache__/
-*.pyc
+*.py[cod]
+*.pyc.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
 
-.DS_Store
+# Solver and runtime artifacts
+*.log
+*.lp
+*.mps
+*.sol
+
+# Generated experiment outputs
+output/
+tmp/
+
+# Local figure generation and manuscript preview utilities
+experiments/plotting/
+
+# External raw data kept locally for preprocessing
+data/trajectory/
+data/trajectory.rar
+
+# Large TNTP documentation files that are not read by the code
+data/TransportationNetworks/**/*.pdf
+data/TransportationNetworks/**/*.jpg
+data/TransportationNetworks/**/*.jpeg
+data/TransportationNetworks/**/*.geojson
+
+# Manuscript drafts should not be committed with the source release
+TRC_R1/
+AGSLP_TRC_Submission.pdf

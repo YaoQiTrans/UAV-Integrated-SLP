@@ -1,39 +1,55 @@
-# src/core/observability.py
-# Calculate d_jpq (Distinguishability)
-import numpy as np
-import scipy.sparse
-import itertools
-from tqdm import tqdm
+from typing import Dict, List, Sequence, Tuple
 
-def calculate_path_distinguishability(candidate_nodes_df, df_path_sub, df_link_sub, L_j):
-    """
-    Returns: dict: {uav_node_id: scipy.sparse.csr_matrix}
-    """
-    print("Calculating Path Distinguishability (d_jpq)...")
-    num_paths = len(df_path_sub)
-    d_jpq = {}
-    idx_to_link_id_map = {i: lid for i, lid in enumerate(df_link_sub['link_id'])}
-    
-    for _, uav_node in tqdm(candidate_nodes_df.iterrows(), total=len(candidate_nodes_df), desc="Computing d_jpq"):
-        uav_id = uav_node['node_id']
-        
-        d_matrix = scipy.sparse.dok_matrix((num_paths, num_paths), dtype=np.int8)
-        
-        covered_indices = L_j.get(uav_id, [])
-        if not covered_indices:
-            d_jpq[uav_id] = d_matrix.tocsr()
-            continue
-            
-        links_in_fov_ids = {idx_to_link_id_map[idx] for idx in covered_indices}
-        
-        traces = {}
-        for r_idx, path_row in df_path_sub.iterrows():
-            traces[r_idx] = path_row['path_links_set'].intersection(links_in_fov_ids)
-            
-        for r1, r2 in itertools.combinations(range(num_paths), 2):
-            if traces[r1] != traces[r2]:
-                d_matrix[r1, r2] = 1
-                
-        d_jpq[uav_id] = d_matrix.tocsr() 
-        
-    return d_jpq
+import numpy as np
+import scipy.sparse as sp
+
+
+Signature = Tuple[int, ...]
+
+
+def build_path_link_sequences(df_paths, link_id_to_idx: Dict[int, int]) -> List[Signature]:
+    sequences: List[Signature] = []
+    for _, row in df_paths.iterrows():
+        sequences.append(
+            tuple(link_id_to_idx[link_id] for link_id in row["path_links"] if link_id in link_id_to_idx)
+        )
+    return sequences
+
+
+def build_uav_signatures(
+    path_link_sequences: Sequence[Signature],
+    hover_ids: Sequence[int],
+    l_j: Dict[int, List[int]],
+) -> Dict[int, List[Signature]]:
+    signatures: Dict[int, List[Signature]] = {}
+    for hover_id in hover_ids:
+        covered_links = set(l_j.get(hover_id, []))
+        signatures[hover_id] = [
+            tuple(link_idx for link_idx in path_links if link_idx in covered_links)
+            for path_links in path_link_sequences
+        ]
+    return signatures
+
+
+def build_eta_matrix(
+    hover_ids: Sequence[int],
+    uav_signatures: Dict[int, List[Signature]],
+) -> sp.csr_matrix:
+    rows: List[int] = []
+    cols: List[int] = []
+    data: List[int] = []
+
+    for hover_idx, hover_id in enumerate(hover_ids):
+        signatures = uav_signatures.get(hover_id, [])
+        for path_idx, signature in enumerate(signatures):
+            if signature:
+                rows.append(hover_idx)
+                cols.append(path_idx)
+                data.append(1)
+
+    num_paths = 0 if not hover_ids else len(uav_signatures.get(hover_ids[0], []))
+    return sp.csr_matrix(
+        (data, (rows, cols)),
+        shape=(len(hover_ids), num_paths),
+        dtype=np.int8,
+    )
