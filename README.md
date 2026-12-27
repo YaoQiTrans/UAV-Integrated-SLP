@@ -1,44 +1,76 @@
-# UAV_Integrated_SLP
+# Optimal layout of a UAV-integrated sensing network for time-varying path flow observability
 
-Experiment code for **Optimal layout of a UAV-integrated sensing network for
-time-varying path flow observability**.
+**[Yao Qi](https://github.com/YaoQiTrans)**, **Qi Cao** and **Gang Ren**
 
-The project implements static AGSLM, multi-period MP-AGSLM, budget-constrained
-planning, and the Hierarchical Constraint Reduction Algorithm (HCRA).
+[Related research](#related-research) · [Data sources](#data-sources) · [Run the Berlin case](#run-the-berlin-case) · [Reproduce the experiments](#reproduce-the-experiments)
 
-## Layout
+We model each unmanned aerial vehicle (UAV) as an **area-based sensor**. During each observation period, the UAV hovers at a fixed location and continuously tracks vehicles on the road links within its field of view.
 
-```text
-src/                             Models, HCRA, geometry and data loaders
-experiments/data_preparation/    pNEUMA, period scenarios and benchmark inputs
-experiments/computational/       HCRA ablation, path counts and path structures
-experiments/case_studies/        Static, multi-period and existing-AVI layouts
-experiments/observability/       Identifiability and observation sensitivity
-experiments/network_benchmarks/  Castillo-type and Berlin comparisons
-experiments/common/              Shared experiment utilities
-data/                            Compact network inputs
-output/                          Generated data and numerical results
-```
+![A hovering UAV observes a local road network. The model represents the visible part of each vehicle trajectory as a sequence of road links.](assets/area-sensing.svg)
 
-## Environment
+[Barmpounakis and Geroliminis (2020)](https://doi.org/10.1016/j.trc.2019.11.023) used this operating mode in the pNEUMA field experiment. Ten UAVs hovered simultaneously over different parts of central Athens, recording video from which the researchers reconstructed nearly half a million vehicle trajectories.
 
-Python 3.10 or newer and a working Gurobi installation/license are required.
+## Point-based AVI and area-based UAV observations
+
+Fixed **automatic vehicle identification (AVI) sensors** record vehicle passages at individual points. We match vehicle IDs across these points to infer paths. A **hovering UAV** observes a continuous local trajectory, which we represent as an ordered sequence of road links.
+
+![Comparison of fixed AVI sensors and a hovering UAV, showing their layouts, recorded data and use in path flow reconstruction.](assets/avi-and-uav.svg)
+
+For full path flow observability, every candidate path must produce a unique, nonempty observation pattern. We jointly optimize sensor and dock locations, fleet size and UAV assignments to meet this requirement in every period at minimum cost.
+
+## Multi-period UAV deployment on the pNEUMA network in Athens
+
+For this scenario, we select 200 paths per period from the pNEUMA data. The optimal plan keeps three AVI sensors and four docks fixed while redeploying 12 UAVs across 29 distinct hovering locations over three periods.
+
+![Optimal UAV deployment in Athens over three periods. AVI sensors and docks remain fixed while UAV hovering locations and dock assignments vary.](assets/athens-deployment.svg)
+
+## Structure-based presolve for path distinguishability constraints
+
+Our **Hierarchical Constraint Reduction Algorithm (HCRA)** is a presolve procedure tailored to full path flow observability. It removes redundant constraints in two stages before we pass the model to Gurobi.
+
+1. **Physical overlap reduction.** HCRA skips path pairs that share no directed link because the coverage constraints already guarantee their distinguishability.
+2. **Set inclusion dominance.** If every sensing option that distinguishes one path pair also distinguishes another, the first constraint implies the second. HCRA can omit the second constraint.
+
+In the three-period pNEUMA benchmark with 1,000 paths per period, HCRA reduces the number of path-pair constraints from **1,498,500 to 673** without changing the feasible set or the optimal cost.
+
+[Constraint reduction](src/algorithms/constraint_reduction.py) · [Static model](src/models/static_solver.py) · [Multi-period model](src/models/mp_agslm_solver.py)
+
+## Related research
+
+Building on [Castillo et al. (2008)](https://doi.org/10.1016/j.trb.2007.09.004) and [Gentili & Mirchandani (2012)](https://doi.org/10.1016/j.trc.2012.01.004), we extend the **network sensor location problem (NSLP)** for path flow observability to coordinated air–ground sensing.
+
+We observe that the classical AVI-based NSLP for a fixed set of paths reduces to the **test cover problem (TCP)**, a fundamental problem in combinatorial optimization. Also known as the *test collection problem*, TCP asks for the fewest binary *tests* that distinguish every pair of *items* ([de Bontridder et al., 2003](https://doi.org/10.1007/s10107-003-0414-6)).
+
+Each path is an item. An AVI test records whether a path traverses a given link, while a UAV test returns the ordered sequence of links in view. To handle both binary and multivalued tests, HCRA adapts the two-stage filtering strategy we developed for [sparse test collections](https://github.com/YaoQiTrans/NA-TCP) in [*Computers & Operations Research* (2026)](https://doi.org/10.1016/j.cor.2026.107707).
+
+For burst identification in water networks, we represent burst locations (*items*) as rows of a pressure response matrix and sensors (*tests*) as columns.
+
+- **[Stochastic TCP](https://github.com/YaoQiTrans/WDN-Stochastic-TCP)** models uncertainty in *item signatures*. Changes in water demand can alter the pressure readings in a given row.
+- **[Reliable TCP](https://github.com/YaoQiTrans/WDN-Reliable-TCP)** models uncertainty in *test availability*. A sensor failure removes an entire column, potentially making two rows indistinguishable.
+
+## Data sources
+
+- **[pNEUMA](https://open-traffic.epfl.ch/)** provides vehicle trajectories for Athens. We use three consecutive half-hour sessions from 08:00 to 09:30 on 29 October 2018, one per model period.
+- The **[TNTP repository](https://github.com/bstabler/TransportationNetworks)** provides road networks and origin–destination demand for Berlin-MPF, Sioux Falls, Chicago-Sketch and Terrassa-Asymmetric. All four [benchmark datasets](data/TransportationNetworks/) are included in this repository.
+
+## Run the Berlin case
+
+Use Python 3.10+ and a Gurobi license that supports the model size. Run these commands in PowerShell from the repository root.
 
 ```powershell
 python -m pip install -r requirements.txt
-$env:PYTHONHASHSEED='0'
+$env:PYTHONHASHSEED = '0'
+python experiments/network_benchmarks/run_berlin.py --case k1000_hcra
 ```
 
-Run all commands from the project root. Experiment parameters are defined in
-the corresponding scripts.
+## Reproduce the experiments
 
-## Data preparation
+Run the commands in each group in order, using the same PowerShell session. All Athens experiments require the pNEUMA inputs. Results go to `output/`.
 
-The pNEUMA dataset is available from the
-[official pNEUMA website](https://open-traffic.epfl.ch/).
+<details>
+<summary><strong>Athens · Prepare the pNEUMA inputs</strong></summary>
 
-The compact pNEUMA network is included as `data/pneuma_node.csv` and
-`data/pneuma_link.csv`. The prepared per-vehicle trajectory CSVs belong in:
+Map-match the [pNEUMA trajectories](https://open-traffic.epfl.ch/) to the network in `data/pneuma_node.csv` and `data/pneuma_link.csv`. Save one CSV per vehicle in the corresponding folder below. List links in travel order using endpoint pairs in the `matchlink` column, e.g. `(77, 250714051)`.
 
 ```text
 data/trajectory/20181029_dX_0800_0830/
@@ -46,97 +78,73 @@ data/trajectory/20181029_dX_0830_0900/
 data/trajectory/20181029_dX_0900_0930/
 ```
 
-The scripts require map-matched per-vehicle CSVs. Prepare the pNEUMA trajectories
-in this format and place them in the session folders above. The path-structure
-experiment reads these records from `data/trajectory.rar`.
-
 ```powershell
 python experiments/data_preparation/prepare_pneuma.py
 python experiments/data_preparation/prepare_period_scenarios.py
 ```
 
-The second command prepares the 15 equal-path-count scenarios used for the
-multi-period experiments.
+</details>
 
-TNTP data included in this project:
-
-| Network | Experiment | Files used |
-| --- | --- | --- |
-| SiouxFalls | Castillo-type benchmark | net, trips |
-| Chicago-Sketch | Castillo-type benchmark | net, trips |
-| Terrassa-Asymmetric | Castillo-type benchmark | net, trips |
-| Berlin-Mitte-Prenzlauerberg-Friedrichshain-Center | Multi-period comparison | net, trips, node coordinates |
-
-Network data sources are documented alongside each dataset.
-
-## Numerical experiments
-
-| Experiment | Entry point under `experiments/` |
-| --- | --- |
-| HCRA ablation and path-count results | `computational/run_hcra_benchmarks.py` |
-| Length-matched path structures | `computational/run_path_structure.py` |
-| Static layout and cost/FOV sensitivity | `case_studies/run_static.py` |
-| Multi-period, budget and infrastructure sensitivity | `case_studies/run_multi_period.py` |
-| Existing AVI: baseline, random and traffic-volume layouts | `case_studies/run_existing_avi_baseline.py`, `run_existing_avi_random.py`, `run_existing_avi_traffic.py` |
-| Local versus cross-domain identifiability | `observability/run_identifiability.py` |
-| Missing associations and identity swaps | `observability/run_association_sensitivity.py` |
-| Unavailable UAV link information | `observability/run_information_loss.py` |
-| Path omission | `observability/run_path_holdout.py` |
-| Castillo-type network benchmarks | `network_benchmarks/run_castillo_hcra.py` |
-| Berlin multi-period comparison | `network_benchmarks/run_berlin.py` |
-
-Run the main computational and case-study experiments:
+<details>
+<summary><strong>Athens · UAV deployment and constraint reduction</strong></summary>
 
 ```powershell
-python experiments/computational/run_hcra_benchmarks.py
-python experiments/case_studies/run_static.py
-python experiments/case_studies/run_multi_period.py
+python experiments/case_studies/run_multi_period.py --key balanced_k200_d50_mp
+python experiments/computational/run_hcra_benchmarks.py --case 1000 full_hcra
 ```
 
-The identifiability, association-sensitivity and information-loss experiments
-use the saved static layout. Run identifiability before association sensitivity:
+Run either script without arguments for its full set of experiments.
+
+</details>
+
+<details>
+<summary><strong>Athens · Static layout and path identification</strong></summary>
 
 ```powershell
+python experiments/case_studies/run_static.py
 python experiments/observability/run_identifiability.py
-python experiments/observability/run_association_sensitivity.py --repeats 100
+python experiments/observability/run_association_sensitivity.py
 python experiments/observability/run_information_loss.py
 python experiments/observability/run_path_holdout.py
 ```
 
-For existing AVI, run the baseline layouts before the random layouts. The
-traffic-volume layouts use the path pool prepared by the path-structure command:
+</details>
+
+<details>
+<summary><strong>Athens · Existing AVI sensors and path structure</strong></summary>
 
 ```powershell
-python experiments/computational/run_path_structure.py --prepare-only
 python experiments/case_studies/run_existing_avi_baseline.py
 python experiments/case_studies/run_existing_avi_random.py
+```
+
+For path structure and traffic-based layouts, archive the `trajectory/` folder with its three session folders as `data/trajectory.rar`.
+
+```powershell
+python experiments/computational/run_path_structure.py
 python experiments/case_studies/run_existing_avi_traffic.py
 ```
 
-Prepare and run the additional network experiments:
+Add `--prepare-only` to `run_path_structure.py` to build the path pool without solving the path-structure cases.
+
+</details>
+
+<details>
+<summary><strong>Network benchmarks · Berlin and Castillo-type comparisons</strong></summary>
+
+Run all Berlin configurations using the included data.
 
 ```powershell
-python experiments/data_preparation/prepare_berlin_paths.py
 python experiments/network_benchmarks/run_berlin.py
+```
+
+For the Castillo-type benchmarks, prepare the pNEUMA inputs first.
+
+```powershell
 python experiments/data_preparation/prepare_tntp_paths.py
 python experiments/network_benchmarks/run_castillo_hcra.py
 ```
 
-For Castillo-type benchmarks, `--network all` selects pNEUMA plus SiouxFalls,
-Chicago-Sketch and Terrassa in the solver script. `--network` and `--sizes`
-select individual benchmarks. Berlin uses its own preparation and run commands.
-The default Castillo command runs all 32 network/path-count instances used in
-the paper. TNTP preparation uses five paths per OD pair for SiouxFalls and
-three for Chicago-Sketch and Terrassa; `--max-paths-per-od` overrides this setting.
+</details>
 
-Results are saved under `output/` as case records and CSV/JSON tables.
-Time-limited budget runs report the feasible solution, objective bound and gap.
-
-Useful command-line options:
-
-- `computational/run_hcra_benchmarks.py --export-only` exports existing cases.
-- `case_studies/run_multi_period.py --family export` exports current case tables.
-- `computational/run_path_structure.py --prepare-only` builds its path pool and instances.
-- `observability/run_association_sensitivity.py --repeats N` sets repetitions.
-- The Berlin commands accept `--output-dir`; the runner also accepts `--case` and `--export-only`.
-
+[MIT license](LICENSE)
